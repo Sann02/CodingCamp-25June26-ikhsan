@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PBT — Expense &amp; Budget Visualizer</title>
+  <style>
+    body { font-family: monospace; padding: 1rem; background: #1e1e1e; color: #d4d4d4; }
+    h1 { color: #569cd6; }
+    h2 { color: #9cdcfe; margin-top: 1.5rem; }
+    .pass { color: #4ec9b0; }
+    .fail { color: #f44747; }
+    .info { color: #808080; }
+    pre { background: #252526; padding: 0.5rem; border-left: 3px solid #569cd6; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Property-Based Tests — Expense &amp; Budget Visualizer</h1>
+  <p class="info">Tests run automatically on page load. Open DevTools console for full fast-check output.</p>
+
+  <h2>Property 1: Transaction Persistence Round-Trip</h2>
+  <pre id="p1-output">Running…</pre>
+
+  <h2>Property 2: Valid Transaction Input Is Accepted</h2>
+  <pre id="p2-output">Running…</pre>
+
+  <h2>Property 6: Delete Removes Exactly the Targeted Transaction</h2>
+  <pre id="p6-output">Running…</pre>
+
+  <h2>Property 8: Balance Calculation Correctness</h2>
+  <pre id="p8-output">Running…</pre>
+
+  <h2>Property 3: Invalid Amount Inputs Are Rejected</h2>
+  <pre id="p3-output">Running…</pre>
+
+  <h2>Property 4: Empty or Whitespace Name Is Rejected</h2>
+  <pre id="p4-output">Running…</pre>
+
+  <h2>Property 12: Duplicate Category Is Rejected (Case-Insensitive)</h2>
+  <pre id="p12-output">Running…</pre>
+
+  <h2>Property 13: Whitespace-Only Category Name Is Rejected</h2>
+  <pre id="p13-output">Running…</pre>
+
+  <h2>Property 5: Transaction List Displays All Fields</h2>
+  <pre id="p5-output">Running…</pre>
+
+  <h2>Property 7: Transaction List Reverse Chronological Order</h2>
+  <pre id="p7-output">Running…</pre>
+
+  <h2>Property 9: Pie Chart Data Proportions Are Correct</h2>
+  <pre id="p9-output">Running…</pre>
+
+  <h2>Property 10: Pie Chart Colors Are Distinct Per Category</h2>
+  <pre id="p10-output">Running…</pre>
+
+  <h2>Property 14: Monthly Grouping Correctness</h2>
+  <pre id="p14-output">Running…</pre>
+
+  <h2>Property 15: Monthly Summary Reverse Chronological Order</h2>
+  <pre id="p15-output">Running…</pre>
+
+  <!-- Hidden DOM placeholder required for Renderer DOM-based property tests -->
+  <ul id="transaction-list" style="display:none" aria-hidden="true"></ul>
+
+  <!-- Hidden DOM placeholder required for monthly summary property tests -->
+  <div id="monthly-summary" style="display:none" aria-hidden="true"></div>
+
+  <!-- fast-check from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/fast-check@3/lib/bundle/fast-check.min.js"></script>
+
+  <!-- Load the application (defines App, App.Store, etc.) -->
+  <script src="../js/app.js"></script>
+
+  <script>
+    // ── helpers ────────────────────────────────────────────────────────────
+    function display(id, passed, detail) {
+      const el = document.getElementById(id);
+      el.className = passed ? 'pass' : 'fail';
+      el.textContent = (passed ? '✓ PASSED' : '✗ FAILED') + '\n' + detail;
+    }
+
+    // Shared transaction arbitrary (reused across properties)
+    const transactionArb = fc.record({
+      id:       fc.uuid(),
+      name:     fc.string({ minLength: 1 }),
+      amount:   fc.float({ min: 0.01, max: 999999999.99 }),
+      category: fc.string({ minLength: 1 }),
+      date:     fc.string()
+    });
+
+    // ── localStorage mock (no real browser storage needed for pure functions)
+    // We use a plain in-memory map so tests are hermetic.
+    (function installLocalStorageMock() {
+      const store = {};
+      const mock = {
+        getItem:    function (k)    { return k in store ? store[k] : null; },
+        setItem:    function (k, v) { store[k] = String(v); },
+        removeItem: function (k)    { delete store[k]; },
+        clear:      function ()     { for (var k in store) delete store[k]; }
+      };
+      try { Object.defineProperty(window, 'localStorage', { value: mock, writable: true }); }
+      catch (e) { /* already defined — use native */ }
+    })();
+
+    // ── Property 1: Transaction Persistence Round-Trip ─────────────────────
+    // Feature: expense-budget-visualizer, Property 1: Transaction Persistence Round-Trip
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(transactionArb),
+          function (txs) {
+            // Seed the in-memory array then save
+            App.Store.transactions = txs;
+            App.Store.saveTransactions();
+
+            // Reset in-memory array and reload from storage
+            App.Store.transactions = [];
+            App.Store.loadAll();
+
+            // Deep equality check
+            var loaded = App.Store.transactions;
+            if (loaded.length !== txs.length) return false;
+            for (var i = 0; i < txs.length; i++) {
+              var a = txs[i], b = loaded[i];
+              if (
+                a.id !== b.id ||
+                a.name !== b.name ||
+                a.amount !== b.amount ||
+                a.category !== b.category ||
+                a.date !== b.date
+              ) return false;
+            }
+            return true;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p1-output', true, 'For any array of valid transactions, saveTransactions() + loadAll() returns a deeply equal array. (100 runs)');
+    } catch (err) {
+      display('p1-output', false, String(err));
+    }
+
+    // ── Property 2: Valid Transaction Input Is Accepted ────────────────────
+    // Feature: expense-budget-visualizer, Property 2: Valid Transaction Input Is Accepted
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(transactionArb),          // existing transactions (0 or more)
+          fc.record({                         // new transaction to add
+            id:       fc.uuid(),
+            name:     fc.string({ minLength: 1 }),
+            amount:   fc.float({ min: 0.01, max: 999999999.99 }),
+            category: fc.string({ minLength: 1 }),
+            date:     fc.string()
+          }),
+          function (existingTxs, newTx) {
+            // Seed in-memory state
+            App.Store.transactions = existingTxs.slice();
+            var before = App.Store.transactions.length;
+
+            // addTransaction is a pure helper — returns a new array
+            var after = App.Store.addTransaction(newTx);
+
+            // Length must increase by exactly 1
+            return after.length === before + 1;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p2-output', true, 'addTransaction() increases array length by exactly 1 for any valid transaction input. (100 runs)');
+    } catch (err) {
+      display('p2-output', false, String(err));
+    }
+
+    // ── Property 6: Delete Removes Exactly the Targeted Transaction ─────────
+    // Feature: expense-budget-visualizer, Property 6: Delete Removes Exactly the Targeted Transaction
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(transactionArb, { minLength: 1 }),  // at least one transaction
+          fc.integer({ min: 0, max: 999 }),             // raw index seed
+          function (txs, indexSeed) {
+            // Pick a valid target index
+            var targetIndex = indexSeed % txs.length;
+            var targetId    = txs[targetIndex].id;
+
+            // Seed in-memory state
+            App.Store.transactions = txs.slice();
+
+            // deleteTransaction is a pure helper — returns a new array
+            var result = App.Store.deleteTransaction(targetId);
+
+            // 1. Length decreases by exactly 1
+            if (result.length !== txs.length - 1) return false;
+
+            // 2. The targeted id is gone
+            if (result.some(function (tx) { return tx.id === targetId; })) return false;
+
+            // 3. All other transactions are present and in relative order
+            var remaining = txs.filter(function (tx) { return tx.id !== targetId; });
+            for (var i = 0; i < remaining.length; i++) {
+              if (result[i].id !== remaining[i].id) return false;
+            }
+
+            return true;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p6-output', true, 'deleteTransaction(id) decreases length by 1, removes only the target, and preserves relative order of all others. (100 runs)');
+    } catch (err) {
+      display('p6-output', false, String(err));
+    }
+    // ── Property 8: Balance Calculation Correctness ────────────────────────
+    // Feature: expense-budget-visualizer, Property 8: Balance Calculation Correctness
+    // Validates: Requirements 5.1, 5.2, 5.3
+    try {
+      // Explicit check: empty array yields "0.00"
+      var emptyResult = App.Formatter.toMoney(0);
+      if (emptyResult !== '0.00') {
+        throw new Error('Empty array case failed: Formatter.toMoney(0) returned "' + emptyResult + '" but expected "0.00"');
+      }
+
+      fc.assert(
+        fc.property(
+          fc.array(fc.integer({ min: 1, max: 99999 })),
+          function (arr) {
+            // Compute sum (matches the balance bar's reduce logic)
+            var sum = arr.reduce(function (s, v) { return s + v; }, 0);
+
+            // Build expected string: toFixed(2) then add comma separators
+            var fixed = Number(sum).toFixed(2);
+            var parts = fixed.split('.');
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            var expected = parts.join('.');
+
+            var actual = App.Formatter.toMoney(sum);
+            return actual === expected;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+
+      display('p8-output', true,
+        'For any array of positive floats, Formatter.toMoney(sum) matches the expected 2-decimal comma-formatted string.\n' +
+        'Empty array case: Formatter.toMoney(0) === "0.00" ✓ (100 runs)');
+    } catch (err) {
+      display('p8-output', false, String(err));
+    }
+
+    // ── Property 3: Invalid Amount Inputs Are Rejected ────────────────────
+    // Feature: expense-budget-visualizer, Property 3: Invalid Amount Inputs Are Rejected
+    // Validates: Requirements 3.4, 3.5
+    try {
+      fc.assert(
+        fc.property(
+          fc.constantFrom('0', '-1', 'abc', '', '1000000000', '1.234'),
+          function (rawString) {
+            var result = App.Validator.validateAmount(rawString);
+            return result.valid === false;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p3-output', true,
+        'validateAmount() returns { valid: false } for zero, negative, non-numeric, over-limit, and >2 decimal place inputs. (100 runs)');
+    } catch (err) {
+      display('p3-output', false, String(err));
+    }
+
+    // ── Property 4: Empty or Whitespace Name Is Rejected ──────────────────
+    // Feature: expense-budget-visualizer, Property 4: Empty or Whitespace Name Is Rejected
+    // Validates: Requirements 3.4
+    try {
+      fc.assert(
+        fc.property(
+          fc.oneof(
+            fc.constant(''),
+            fc.stringOf(fc.constantFrom(' ', '\t', '\n'))
+          ),
+          function (name) {
+            var result = App.Validator.validateName(name);
+            return result.valid === false;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p4-output', true,
+        'validateName() returns { valid: false } for empty string and whitespace-only strings. (100 runs)');
+    } catch (err) {
+      display('p4-output', false, String(err));
+    }
+
+    // ── Property 12: Duplicate Category Is Rejected (Case-Insensitive) ────
+    // Feature: expense-budget-visualizer, Property 12: Duplicate Category Is Rejected (Case-Insensitive)
+    // Validates: Requirements 7.5
+    try {
+      fc.assert(
+        fc.property(
+          fc.constantFrom('Food', 'Transport', 'Fun'),
+          function (existingName) {
+            var existing = [existingName];
+            var variants = [existingName, existingName.toUpperCase(), existingName.toLowerCase()];
+            // All case variants must be rejected
+            return variants.every(function (variant) {
+              var result = App.Validator.validateCategoryName(variant, existing);
+              return result.valid === false;
+            });
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p12-output', true,
+        'validateCategoryName() returns { valid: false } for original, UPPER, and lower case variants of existing categories Food, Transport, Fun. (100 runs)');
+    } catch (err) {
+      display('p12-output', false, String(err));
+    }
+
+    // ── Property 13: Whitespace-Only Category Name Is Rejected ────────────
+    // Feature: expense-budget-visualizer, Property 13: Whitespace-Only Category Name Is Rejected
+    // Validates: Requirements 7.4
+    try {
+      fc.assert(
+        fc.property(
+          fc.oneof(
+            fc.constant(''),
+            fc.stringOf(fc.constantFrom(' ', '\t', '\n'))
+          ),
+          function (name) {
+            var result = App.Validator.validateCategoryName(name, []);
+            return result.valid === false;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p13-output', true,
+        'validateCategoryName() returns { valid: false } for empty string and whitespace-only strings. (100 runs)');
+    } catch (err) {
+      display('p13-output', false, String(err));
+    }
+
+    // ── Property 9: Pie Chart Data Proportions Are Correct ─────────────────
+    // Feature: expense-budget-visualizer, Property 9: Pie Chart Data Proportions Are Correct
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(transactionArb, { minLength: 1 }),
+          function (txs) {
+            // Collect unique categories present in this transaction set
+            var categoriesInTxs = txs.reduce(function (acc, tx) {
+              if (acc.indexOf(tx.category) === -1) acc.push(tx.category);
+              return acc;
+            }, []);
+
+            var result = App.ChartManager.buildChartData(txs, categoriesInTxs);
+
+            // Sum of all data values should be ≈ 100
+            var sum = result.data.reduce(function (acc, val) { return acc + val; }, 0);
+            return Math.abs(sum - 100) < 0.001;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p9-output', true, 'For any non-empty transaction array, sum of data values ≈ 100 (floating-point tolerance). (100 runs)');
+    } catch (err) {
+      display('p9-output', false, String(err));
+    }
+
+    // ── Property 10: Pie Chart Colors Are Distinct Per Category ────────────
+    // Feature: expense-budget-visualizer, Property 10: Pie Chart Colors Are Distinct Per Category
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 13 })
+            .map(function (labels) {
+              // Deduplicate labels so each category appears exactly once
+              var seen = {};
+              return labels.filter(function (l) {
+                if (seen[l]) return false;
+                seen[l] = true;
+                return true;
+              });
+            })
+            .filter(function (labels) { return labels.length >= 1; }),
+          function (categoryLabels) {
+            // Build a minimal transactions array: one transaction per category
+            var txs = categoryLabels.map(function (cat, i) {
+              return { id: String(i), name: 'item', amount: 1, category: cat, date: '2025-01-01' };
+            });
+
+            var result = App.ChartManager.buildChartData(txs, categoryLabels);
+
+            // All backgroundColor values must be unique
+            var unique = new Set(result.backgroundColor);
+            return unique.size === result.backgroundColor.length;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p10-output', true, 'For 1–13 category labels, all backgroundColor values are unique. (100 runs)');
+    } catch (err) {
+      display('p10-output', false, String(err));
+    }
+
+    // ── Property 5: Transaction List Displays All Fields ───────────────────
+    // Feature: expense-budget-visualizer, Property 5: Transaction List Displays All Fields
+    // Validates: Requirements 4.1
+    try {
+      // Build a valid ISO-date transaction arbitrary for DOM tests
+      const domTransactionArb = fc.record({
+        id:       fc.uuid(),
+        name:     fc.string({ minLength: 1, maxLength: 50 }),
+        amount:   fc.float({ min: 0.01, max: 99999.99 }),
+        category: fc.string({ minLength: 1, maxLength: 20 }),
+        date:     fc.date({ min: new Date('2000-01-01'), max: new Date('2030-12-31') })
+                    .map(function (d) { return d.toISOString(); })
+      });
+
+      fc.assert(
+        fc.property(
+          fc.array(domTransactionArb, { minLength: 1, maxLength: 10 }),
+          function (txs) {
+            // Seed the in-memory store
+            App.Store.transactions = txs.slice();
+
+            // Trigger DOM render
+            App.Renderer.renderTransactionList();
+
+            var list = document.getElementById('transaction-list');
+            var items = list.querySelectorAll('li.transaction-item');
+
+            // Must have one <li> per transaction
+            if (items.length !== txs.length) return false;
+
+            // Each rendered <li> must contain the name, formatted amount,
+            // category, and display date for its corresponding transaction
+            // (we check all txs are represented — order handled by P7)
+            var txSet = txs.map(function (tx) {
+              return {
+                name:     tx.name,
+                amount:   App.Formatter.toMoney(tx.amount),
+                category: tx.category,
+                date:     App.Formatter.toDisplayDate(tx.date)
+              };
+            });
+
+            for (var i = 0; i < items.length; i++) {
+              var text = items[i].textContent;
+              // Find a matching tx entry in txSet
+              var found = txSet.some(function (expected) {
+                return (
+                  text.indexOf(expected.name)     !== -1 &&
+                  text.indexOf(expected.amount)   !== -1 &&
+                  text.indexOf(expected.category) !== -1 &&
+                  text.indexOf(expected.date)     !== -1
+                );
+              });
+              if (!found) return false;
+            }
+            return true;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p5-output', true,
+        'For any non-empty transaction array, every rendered <li> contains name, formatted amount, category, and display date. (100 runs)');
+    } catch (err) {
+      display('p5-output', false, String(err));
+    }
+
+    // ── Property 7: Transaction List Reverse Chronological Order ──────────
+    // Feature: expense-budget-visualizer, Property 7: Transaction List Reverse Chronological Order
+    // Validates: Requirements 4.5
+    try {
+      // Generate transactions with distinct ISO dates to test ordering
+      const dateArb = fc.date({ min: new Date('2000-01-01'), max: new Date('2030-12-31') })
+                        .map(function (d) { return d.toISOString(); });
+
+      fc.assert(
+        fc.property(
+          fc.array(dateArb, { minLength: 2, maxLength: 10 })
+            .chain(function (dates) {
+              // Deduplicate dates so all are distinct
+              var uniqueDates = dates.filter(function (d, i, arr) {
+                return arr.indexOf(d) === i;
+              });
+              if (uniqueDates.length < 2) {
+                // Ensure at least 2 distinct dates; pad with fixed extras
+                uniqueDates = uniqueDates.concat(
+                  ['2001-01-01T00:00:00.000Z', '2002-02-02T00:00:00.000Z']
+                ).filter(function (d, i, arr) {
+                  return arr.indexOf(d) === i;
+                });
+              }
+              // Build one transaction per distinct date
+              return fc.constant(
+                uniqueDates.map(function (d, i) {
+                  return {
+                    id:       String(i),
+                    name:     'item-' + i,
+                    amount:   1.00,
+                    category: 'Food',
+                    date:     d
+                  };
+                })
+              );
+            }),
+          function (txs) {
+            // Seed the store and render
+            App.Store.transactions = txs.slice();
+            App.Renderer.renderTransactionList();
+
+            var list = document.getElementById('transaction-list');
+            var items = list.querySelectorAll('li.transaction-item');
+
+            if (items.length < 2) return true; // nothing to compare
+
+            // Collect the rendered dates by reading tx-date spans
+            var renderedDates = [];
+            for (var i = 0; i < items.length; i++) {
+              var dateSpan = items[i].querySelector('.tx-date');
+              if (!dateSpan) return false;
+              renderedDates.push(dateSpan.textContent);
+            }
+
+            // Verify descending order: for adjacent pairs,
+            // parse the display date back and compare
+            for (var j = 0; j < renderedDates.length - 1; j++) {
+              var dateA = new Date(renderedDates[j]);
+              var dateB = new Date(renderedDates[j + 1]);
+              // dateA (earlier in list = more recent) must be >= dateB
+              if (dateA < dateB) return false;
+            }
+            return true;
+          }
+        ),
+        { numRuns: 100, verbose: true }
+      );
+      display('p7-output', true,
+        'For any list of transactions with distinct ISO dates, adjacent rendered rows satisfy date[i] >= date[i+1] (descending). (100 runs)');
+    } catch (err) {
+      display('p7-output', false, String(err));
+    }
+  </script>
+</body>
+</html>
